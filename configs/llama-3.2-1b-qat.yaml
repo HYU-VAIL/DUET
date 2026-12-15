@@ -1,0 +1,31 @@
+# Ternary version of the pretrained Llama-3.2-1B, trained on 10B tokens of Ultra-FineWeb. Prepare it with:
+#   python tools/convert.py meta-llama/Llama-3.2-1B checkpoints/llama-3.2-1b
+#   python tools/prepare_text.py data/ultrafineweb --source ultrafineweb --files 23 \
+#       --tokenizer meta-llama/Llama-3.2-1B --row 1024
+model: checkpoints/llama-3.2-1b
+data: data/ultrafineweb/train.bin
+val_data: data/ultrafineweb/val.bin
+output: runs/llama-3.2-1b-qat
+train_embeddings: true
+zero: 3
+checkpointing: true
+seq_len: 1024
+batch_size: 256
+steps: 38147
+lr: 5.0e-5
+param_lr: 1.0e-3
+scale_k: 1
+schedule: cosine
+warmup: 0.61
+warmup_start: 0.1
+decay_steps: 14592
+min_lr: 0.1
+log_every: 100
+eval_every: 1000
+save_every: 1000
+code:
+  accumulation: replica     # the paper setting; one micro-batch, so the same as buffer
+  beta1: 0.999
+  beta2: 0.9999
+  clip_factor: 1.04
+  follow_lr: true

@@ -1,0 +1,20 @@
+# Commonsense170K, one epoch. The settings are the same for every Qwen3 model in the paper.
+model: checkpoints/qwen3-14b            # from tools/convert.py
+data: data/commonsense/train.json
+val_data: data/commonsense/val.json
+output: runs/qwen3-14b
+train_embeddings: false
+zero: 3
+seq_len: 256
+batch_size: 128
+epochs: 1
+lr: 2.0e-6
+scale_k: 2
+schedule: wsd
+warmup: 0.03
+cooldown: 0.1
+min_lr: 0.1
+checkpointing: true
+code:
+  beta1: 0.999
+  beta2: 0.9999

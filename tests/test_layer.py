@@ -1,0 +1,201 @@
+import torch
+
+from duet import kernels
+from duet.layer import CodeConfig, Pending, StepState, TernaryLinear, Tokens, pack, unpack
+
+O, I = 70, 256
+
+
+def make(experts=1, **kw):
+    torch.manual_seed(0)
+    layer = TernaryLinear(I, O, CodeConfig(**kw), StepState(), range(1, experts + 1))
+    for j in range(experts):
+        code = torch.randint(0, 2, (O, I)) * 2 - 1 if kw.get('binary') else torch.randint(-1, 2, (O, I))
+        layer.codes[j] = pack(code)
+        layer.scales[j].data.uniform_(0.01, 0.05)
+    return layer
+
+
+def codes_of(layer, j=0):
+    return unpack(layer.codes[j], O, I).float()
+
+
+def weight_of(layer, j=0):
+    return codes_of(layer, j) * layer.scales[j].detach().repeat_interleave(128, 1)
+
+
+def test_pack_round_trip():
+    code = torch.randint(-1, 2, (7, 13))
+    assert torch.equal(unpack(pack(code), 7, 13), code.to(torch.int8))
+
+
+def test_forward_and_gradients():
+    layer = make()
+    w = weight_of(layer).requires_grad_()
+    x = torch.randn(5, I, requires_grad=True)
+    x2 = x.detach().clone().requires_grad_()
+    t = torch.randn(5, O)
+    (layer(x) * t).sum().backward()
+    h = Pending.job[2].clone()                              # the signal, before it is folded into the moments
+    Pending.finish()
+    (x2 @ w.T * t).sum().backward()
+    s = layer.scales[0].detach().repeat_interleave(128, 1)
+    assert torch.allclose(x.grad, x2.grad, atol=1e-6)
+    assert torch.allclose(h, -s * w.grad, atol=1e-6)
+    expected = (w.grad * codes_of(layer)).view(O, -1, 128).sum(2)
+    assert torch.allclose(layer.scales[0].grad, expected, atol=1e-4)
+    assert torch.allclose(layer.norm_sq, h.square().sum())
+
+
+def test_probe_measures_norms_without_moments():
+    layer = make()
+    w = weight_of(layer).requires_grad_()
+    x, t = torch.randn(5, I), torch.randn(5, O)
+    layer.state.probing = True
+    (layer(x) * t).sum().backward()
+    Pending.finish()
+    layer.state.probing = False
+    (x @ w.T * t).sum().backward()
+    s = layer.scales[0].detach()
+    groups = w.grad.view(O, -1, 128).norm(dim=2)
+    assert torch.allclose(layer.norm_sq, (groups.square() * s.square()).sum())
+    expected = (w.grad * codes_of(layer)).view(O, -1, 128).sum(2)
+    assert torch.allclose(layer.probe_scale_sq, expected.square().sum(), rtol=1e-5)
+    assert layer.scales[0].grad is None and not layer.m.any()
+
+
+def test_experts_match_separate_layers():
+    layer = make(experts=3)
+    x = torch.randn(9, I, requires_grad=True)
+    tokens = Tokens([0, 2], [4, 5])
+    out = layer(x, tokens)
+    expected = torch.cat([x[:4] @ weight_of(layer, 0).T, x[4:] @ weight_of(layer, 2).T])
+    assert torch.allclose(out, expected, atol=1e-5)
+    before = layer.codes.clone()
+    out.square().sum().backward()
+    Pending.finish()
+    layer.update(1e-2)
+    assert layer.steps == [1, 0, 1]
+    assert torch.equal(before[1], layer.codes[1]) and not torch.equal(before[0], layer.codes[0])
+    assert layer.scales[1].grad is None
+
+
+def test_first_moment_is_unbiased():
+    h = torch.randn(1, 64, I) * 1e-3
+    m, e = torch.zeros(1, 64, I, dtype=torch.int8), torch.zeros(1, 64, I // 32, dtype=torch.uint8)
+    index, total = torch.tensor([0]), torch.zeros(1, 64, I)
+    for seed in range(64):
+        m.zero_()
+        kernels.update_first_moment_(h, m, e, index, torch.tensor([seed]), torch.tensor([0.9]), 0.1)
+        total += m * torch.exp2(e.float() - 127).repeat_interleave(32, 2)
+    step = torch.exp2(e.float() - 127).repeat_interleave(32, 2)
+    error = total / 64 - 0.1 * h
+    assert (error.abs() < 0.35 * step).all()
+    assert abs((error / step).mean()) < 0.01
+
+
+def test_direction_matches_adam_with_rank_one_v():
+    layer = make()
+    x = torch.randn(40, I)
+    (layer(x) ** 2).sum().backward()
+    Pending.finish()
+    index, one = torch.tensor([0]), torch.tensor([1.0])
+    u = kernels.direction(layer.m, layer.m_exp, index, layer.v_row, layer.v_col, one / 1e-3, one * 1e-4, 1e-8)[0]
+    m = layer.m[0] * torch.exp2(layer.m_exp[0].float() - 127).repeat_interleave(32, 1) / 1e-3
+    v = layer.v_row[0, :, None] * layer.v_col[0] / layer.v_row.sum() / 1e-4
+    assert torch.allclose(u, m / (v.sqrt() + 1e-8), rtol=1e-3, atol=1e-5)
+
+
+def flip_rate(binary):
+    layer = make(binary=binary)
+    before, u = codes_of(layer), torch.randn(1, O, I)
+    layer.m.fill_(1)
+    lr = 2e-3
+    layer.flip(u, lr, [0])
+    after = codes_of(layer)
+    moved = before != after
+    reach = (before + u[0].sign()).abs() <= 1 if not binary else before != u[0].sign()
+    assert not (moved & ~reach).any()
+    assert torch.equal((after - before)[moved], (u[0].sign() * (2 if binary else 1))[moved])
+    assert torch.equal(layer.m[0] == 0, moved)
+    s = layer.scales[0].detach().repeat_interleave(128, 1)
+    demand = ((lr / s * u[0].abs() / (2 if binary else 1)).clamp(max=1) * reach).sum(1)
+    budget = moved.sum(1)
+    assert ((budget - demand).abs() < 1.001).all()
+
+
+def test_flip_budget():
+    flip_rate(False)
+
+
+def test_flip_budget_binary():
+    flip_rate(True)
+
+
+def test_accumulation_modes():
+    """Two micro-batches: the second moment is (h1 + h2)^2 with a buffer and h1^2 + h2^2 without."""
+    x = torch.randn(2, 20, I)
+    sums = {}
+    for mode in ('buffer', 'replica'):
+        layer = make(accumulation=mode)
+        layer.state.micros = 2
+        signals = []
+        for layer.state.micro in range(2):
+            (layer(x[layer.state.micro]) ** 2).sum().backward()
+            signals.append(Pending.job[2].clone())
+            Pending.finish()
+        if mode == 'buffer':
+            layer.settle()
+        sums[mode] = layer.v_row[0] / (1 - layer.config.beta2)
+        m = layer.m[0] * torch.exp2(layer.m_exp[0].float() - 127).repeat_interleave(32, 1) / (1 - layer.config.beta1)
+        total = (signals[0] + signals[1])[0]
+        assert (m - total).norm() < 0.02 * total.norm()
+    assert torch.allclose(sums['buffer'], total.square().sum(1), rtol=1e-3)
+    assert torch.allclose(sums['replica'], (signals[0] ** 2 + signals[1] ** 2)[0].sum(1), rtol=1e-3)
+
+
+def test_accumulation_clips_by_estimate():
+    """Without a buffer, micro-batch a clips by sqrt(A) |h_a|, and the average moves once by sqrt(sum c_a^2 |h_a|^2)."""
+    x = torch.randn(2, 20, I)
+    layer = make(accumulation='replica', clip='layer', clip_steps=0)
+    layer.state.micros, average = 2, 1e-4
+    layer.norm_avg.fill_(average)
+    signals = []
+    for layer.state.micro in range(2):
+        (layer(x[layer.state.micro]) ** 2).sum().backward()
+        signals.append(Pending.job[2].clone())
+        Pending.finish()
+    norms = torch.stack([s.norm() for s in signals])
+    coefs = (layer.config.clip_factor * average / (2 ** 0.5 * norms)).clamp(max=1)
+    assert coefs.max() < 1                                  # the clip is active
+    m = layer.m[0] * torch.exp2(layer.m_exp[0].float() - 127).repeat_interleave(32, 1) / (1 - layer.config.beta1)
+    total = (coefs[0] * signals[0] + coefs[1] * signals[1])[0]
+    assert (m - total).norm() < 0.02 * total.norm()
+    layer.close_window()
+    beta = layer.config.clip_beta
+    expected = beta * average + (1 - beta) * (coefs * norms).square().sum().sqrt()
+    assert torch.allclose(layer.norm_avg, expected, rtol=1e-4) and layer.clipped_sq == 0
+
+    layer = make(accumulation='replica', clip='layer', clip_steps=0)  # one micro-batch: the ordinary rule
+    layer.norm_avg.fill_(average)
+    (layer(x[0]) ** 2).sum().backward()
+    norm = Pending.job[2].norm()
+    Pending.finish()
+    coef = min(1.0, layer.config.clip_factor * average / norm.item())
+    assert torch.allclose(layer.norm_avg, beta * average + (1 - beta) * coef * norm, rtol=1e-4)
+    layer.close_window()
+    assert torch.allclose(layer.norm_avg, beta * average + (1 - beta) * coef * norm, rtol=1e-4)
+
+
+def test_fp32_moments_match_adam():
+    layer = make(compress=False, accumulation='buffer', clip='global')
+    h = torch.zeros(1, O, I, requires_grad=True)
+    adam = torch.optim.Adam([h], lr=1.0, betas=(0.999, 0.9999))
+    for _ in range(3):
+        (layer(torch.randn(8, I)) ** 2).sum().backward()
+        Pending.finish()
+        h.grad, before = -layer.grad, h.detach().clone()
+        layer.settle()
+        adam.step()
+        layer.decay = [tuple(d * beta for d, beta in zip(layer.decay[0], layer._betas()))]
+        assert torch.allclose(layer._adam(0), (h.detach() - before)[0], atol=1e-4)

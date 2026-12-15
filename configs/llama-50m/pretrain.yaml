@@ -1,0 +1,31 @@
+# 50M model on C4. Prepare the data with: python tools/prepare_text.py data/c4 --files 34
+model: configs/llama-50m
+tokenizer: google-t5/t5-base
+data: data/c4/train.bin
+val_data: data/c4/val.bin
+output: runs/llama-50m
+zero: 0
+seq_len: 512
+batch_size: 512
+micro_batch: 128
+steps: 19073
+lr: 1.2e-3
+scale_k: 2
+betas: [0.9, 0.98]
+eps: 1.0e-9
+weight_decay: 0.1
+schedule: cosine
+warmup: 0.1
+warmup_start: 0.01
+min_lr: 0.1
+log_every: 50
+eval_every: 2000
+save_every: 5000
+code:
+  binary: false
+  compress: false
+  accumulation: buffer
+  clip: global
+  beta1: 0.999
+  beta2: 0.9998
+  follow_lr: true

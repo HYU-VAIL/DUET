@@ -1,0 +1,31 @@
+# Gemma-3 1B architecture from scratch on C4. Prepare the data with:
+#   python tools/prepare_text.py data/c4-gemma --files 139 --tokenizer google/gemma-3-1b-pt
+model: configs/gemma-1b
+tokenizer: google/gemma-3-1b-pt
+data: data/c4-gemma/train.bin
+val_data: data/c4-gemma/val.bin
+output: runs/gemma-1b
+zero: 0
+seq_len: 512
+batch_size: 1024
+micro_batch: 32
+steps: 38146
+lr: 2.0e-4
+scale_k: 1
+betas: [0.9, 0.98]
+eps: 1.0e-9
+weight_decay: 0.1
+schedule: cosine
+warmup: 0.1
+warmup_start: 0.01
+min_lr: 0.1
+log_every: 50
+eval_every: 2000
+save_every: 2000
+code:
+  compress: false
+  accumulation: buffer
+  clip: global
+  beta1: 0.999
+  beta2: 0.9999
+  follow_lr: true
