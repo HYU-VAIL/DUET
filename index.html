@@ -20,7 +20,7 @@ img{max-width:100%}
   --bg:#ffffff; --surface:#ffffff; --soft:#f2f2f2; --line:#e2e2e2;
   --ink:#111111; --ink-2:#444444; --muted:#767676;
   --duet:#d9586b; --duet-wash:#fbe9ec; --ste:#6f82e0; --ste-wash:#e8ecfc; --eco:#9a9aa8;
-  --ours-row:#fdf1f3; --cap:#1c1b24; --zero:#e6e6e6; --flip:#e8a317; --infer:#8f919c;
+  --ours-row:#fdf1f3; --cap:#1c1b24; --zero:#e6e6e6; --flip:#e8a317; --infer:#8f919c; --len-4:#8096f4; --len-8:#56a684; --len-16:#d97889;
   --tv-bg:#ffffff; --tv-line:#e6e6ea; --tv-txt:#16161a; --tv-sub:#6b6b75; --tv-track:#f0f0f3; --tv-kbar:#9a9aa8; --tv-cell:#f4f4f6; --tv-m:#e4e4e9; --tv-hatch:#a3a3ad; --tv-hl:#e0a21a; --code-neg:#c8d0f6; --code-0:#ececef; --code-pos:#f7c6cf;
   --display:"Bricolage Grotesque","Segoe UI","Helvetica Neue",system-ui,sans-serif;
   --body:"Source Sans 3","Segoe UI","Helvetica Neue",system-ui,Arial,sans-serif;
@@ -30,13 +30,13 @@ img{max-width:100%}
   --bg:#000000; --surface:#0b0b0b; --soft:#1a1a1a; --line:#2b2b2b;
   --ink:#f2f2f2; --ink-2:#bdbdbd; --muted:#8c8c8c;
   --duet:#f07e8f; --duet-wash:#3a1f26; --ste:#8d9df0; --ste-wash:#232a47; --eco:#7d7d8c;
-  --ours-row:#2a1b21; --cap:#ececf2; --zero:#262626; --flip:#f2bc4b; --infer:#a9abb8; color-scheme:dark;
+  --ours-row:#2a1b21; --cap:#ececf2; --zero:#262626; --flip:#f2bc4b; --infer:#a9abb8; --len-4:#8096f4; --len-8:#56a684; --len-16:#d97889; color-scheme:dark;
   --tv-bg:#0c0c0e; --tv-line:#222228; --tv-txt:#ececf0; --tv-sub:#a9a9b3; --tv-track:#1d1d23; --tv-kbar:#5a5a66; --tv-cell:#17171c; --tv-m:#2e2e36; --tv-hatch:#6c6c78; --tv-hl:#f2bc4b; --code-neg:#3b4677; --code-0:#2a2a31; --code-pos:#743445;}}
 :root[data-theme="dark"]{
   --bg:#000000; --surface:#0b0b0b; --soft:#1a1a1a; --line:#2b2b2b;
   --ink:#f2f2f2; --ink-2:#bdbdbd; --muted:#8c8c8c;
   --duet:#f07e8f; --duet-wash:#3a1f26; --ste:#8d9df0; --ste-wash:#232a47; --eco:#7d7d8c;
-  --ours-row:#2a1b21; --cap:#ececf2; --zero:#262626; --flip:#f2bc4b; --infer:#a9abb8; color-scheme:dark;
+  --ours-row:#2a1b21; --cap:#ececf2; --zero:#262626; --flip:#f2bc4b; --infer:#a9abb8; --len-4:#8096f4; --len-8:#56a684; --len-16:#d97889; color-scheme:dark;
   --tv-bg:#0c0c0e; --tv-line:#222228; --tv-txt:#ececf0; --tv-sub:#a9a9b3; --tv-track:#1d1d23; --tv-kbar:#5a5a66; --tv-cell:#17171c; --tv-m:#2e2e36; --tv-hatch:#6c6c78; --tv-hl:#f2bc4b; --code-neg:#3b4677; --code-0:#2a2a31; --code-pos:#743445;}
 *{box-sizing:border-box}
 html{scroll-behavior:smooth}
@@ -107,8 +107,6 @@ a.btn:hover{background:var(--duet)}
 .tip{position:absolute;pointer-events:none;z-index:2;display:grid;grid-template-columns:auto auto;gap:2px 14px;padding:10px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--line);box-shadow:0 10px 24px -14px rgba(0,0,0,.5);font-size:.84rem;color:var(--ink-2);white-space:nowrap}
 .tip b{grid-column:1/-1;color:var(--ink)}
 .tip em{font-style:normal;font-family:var(--mono);text-align:right;color:var(--ink)}
-.more summary{cursor:pointer;font-weight:600;font-size:.95rem;color:var(--ink)}
-.more .tbl{margin-top:12px}
 .scroll{overflow-x:auto}
 .scroll svg{display:block;width:100%;height:auto}
 svg text{font-family:var(--body);fill:var(--ink-2)}
@@ -372,13 +370,19 @@ footer a{color:var(--muted)}
     <div class="panel-head">
       <h3>Peak memory on one H200, batch size 1, 16K tokens</h3>
     </div>
-    <div class="scroll seq"><svg id="seqChart" viewBox="0 0 980 420" style="min-width:760px" role="img" aria-label="Bars of peak memory on one H200 for ternary inference, DUET training and STE training. Qwen3-8B: 7.8, 20.3 and 110.7 GiB. Qwen3-14B: 10.6, 32.2 and about 207 GiB. Qwen3-32B: 16.8, 60.5 and about 479 GiB."></svg><div class="tip" id="seqTip" hidden></div></div>
-    <p class="caption" id="seq-cap">Numbers are peak GiB and the ratio to inference. Hatched bars are estimates. The axis is compressed above 150 GiB.</p>
+    <div class="scroll seq"><svg id="seqChart" viewBox="0 0 980 420" style="min-width:760px" role="img" aria-label="Bars of peak memory on one H200 for ternary inference, DUET training and STE training. Qwen3-8B: 7.8, 20.3 and 110.7 GiB. Qwen3-14B: 10.6, 32.2 and about 207 GiB. Qwen3-32B: 16.8, 60.5 and about 479 GiB."></svg></div>
+    <p class="caption" id="seq-cap">Numbers are peak GiB and the ratio to inference. Hatched STE bars run out of memory and are estimated from the measured 8B run. The axis is compressed above 150 GiB.</p>
   </div>
-  <details class="more"><summary>Values by component (GiB)</summary>
-    <div class="tbl"><table id="seqAll"><thead><tr><th>Method</th><th>Weights</th><th>Optimizer</th><th>Gradients</th><th>Act. / KV</th><th>Other</th><th class="sep">Total</th></tr></thead><tbody></tbody></table></div>
-  </details>
-  <p class="note">~ marks estimates: STE runs out of memory at 14B and 32B, so we scale the measured 8B run. Other totals are measured. Weights, optimizer states and gradients come from buffer sizes; activations use the value measured for STE at 8B, scaled by model size, and anything DUET uses beyond that is in Other.</p>
+  <h3 id="one-gpu" style="margin-top:18px;scroll-margin-top:72px">Which models fit on one GPU?</h3>
+  <p class="prose">At batch size 1 and 16K tokens, DUET’s peak memory is within the limit of an <b>RTX 4090 for Qwen3-8B</b>, an <b>RTX Pro 6000 for Qwen3-32B</b> and an <b>H200 for Llama-3.3-70B</b>. Qwen3-14B fits an RTX 5090 at 8K.</p>
+  <div class="panel" role="figure" aria-labelledby="fit-cap">
+    <div class="panel-head">
+      <h3>DUET peak memory on one GPU, batch size 1</h3>
+      <div class="legend"><span><i style="background:var(--len-4)"></i>4K tokens</span><span><i style="background:var(--len-8)"></i>8K</span><span><i style="background:var(--len-16)"></i>16K</span><span><i class="dash"></i>GPU limit</span></div>
+    </div>
+    <div class="scroll seq"><svg id="fitChart" viewBox="0 0 980 390" style="min-width:760px" role="img" aria-label="Bars of DUET peak memory in GiB at 4K, 8K and 16K tokens. Qwen3-8B: 16.0, 17.4, 20.2. Qwen3-14B: 25.0, 26.8, 31.9. Qwen3-30B-A3B: 43.6, 44.5, 47.2. Qwen3-32B: 48.3, 51.1, 60.0. Llama-3.3-70B: 97.8, 103.9, 118.2. Limits: RTX 4090 22.5, RTX 5090 30.5, RTX Pro 6000 93.5, H200 140.4."></svg><div class="tip" id="fitTip" hidden></div></div>
+    <p class="caption" id="fit-cap">Memory-only test on an H200 with random weights and substitute PyTorch kernels, not a full training run. RTX limits are assumed usable memory; we did not run on those cards. The H200 line is its total capacity. This is a separate run from the chart above, so 16K values differ slightly.</p>
+  </div>
 </section>
 
 <section id="results">
@@ -699,22 +703,20 @@ footer a{color:var(--muted)}
 
   /* ---------- memory on one H200, batch 1, 16K tokens ---------- */
   (function(){
-    const svg = document.getElementById('seqChart'), tip = document.getElementById('seqTip'); hatchDefs(svg);
-    const D = [ // GiB: weights, optimizer, gradients, activations / KV cache, other; for inference, DUET, STE
-      {m: '8B', est: false, v: [[3.815, 0.000, 0.000, 3.915, 0.057], [3.815, 7.075, 0.000, 4.533, 4.829], [28.195, 51.750, 25.875, 4.533, 0.316]]},
-      {m: '14B', est: true, v: [[5.744, 0.000, 0.000, 4.758, 0.117], [5.744, 13.458, 0.000, 6.296, 6.706], [52.118, 98.438, 49.219, 6.296, 0.439]]},
-      {m: '32B', est: true, v: [[9.620, 0.000, 0.000, 7.008, 0.216], [9.620, 31.787, 0.000, 10.074, 8.980], [119.150, 232.500, 116.250, 10.074, 0.702]]}];
-    const PART = ['Weights', 'Optimizer states', 'Gradients', 'Activations / KV cache', 'Other'], HUE = ['--infer', '--duet', '--ste'];
+    const svg = document.getElementById('seqChart'); hatchDefs(svg);
+    const D = [ // peak GiB: inference, DUET, STE
+      {m: '8B', est: false, v: [7.787, 20.252, 110.669]},
+      {m: '14B', est: true, v: [10.619, 32.204, 206.510]},
+      {m: '32B', est: true, v: [16.844, 60.461, 478.676]}];
+    const HUE = ['--infer', '--duet', '--ste'];
     const NAME = ['Inference', 'DUET', 'STE'], CAP = 140.4, pw = 276, gap = 36, x0 = 60, bw = 60;
     const B = 366, B1 = 150, T0 = 136, T1 = 78;                    // 0-150 GiB below the break, 170-560 above it
     const y = v => v <= 150 ? B - v / 150 * (B - B1) : T0 - Math.max(v - 170, 0) / 390 * (T0 - T1);
-    const sum = a => a.reduce((s, v) => s + v, 0);
     const p = el(svg.querySelector('defs'), 'pattern', {id: 'hatchM', width: 7, height: 7, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)'});
     el(p, 'line', {x1: 0, y1: 0, x2: 0, y2: 7, style: 'stroke:var(--ink)', 'stroke-width': 1.6, 'stroke-opacity': .45});
     el(svg, 'text', {x: 14, y: (B + T1) / 2, 'font-size': 13, transform: `rotate(-90 14 ${(B + T1) / 2})`, 'text-anchor': 'middle'}, 'Peak memory (GiB)');
-    const rows = [];
     D.forEach((d, q) => {
-      const L = x0 + q * (pw + gap), R = L + pw, tot = d.v.map(sum), est = j => d.est && j === 2;
+      const L = x0 + q * (pw + gap), R = L + pw, tot = d.v, est = j => d.est && j === 2;
       const show = j => est(j) ? '~' + tot[j].toFixed(0) : tot[j].toFixed(1);
       const ratio = j => (est(j) ? '~' + (tot[j] / tot[0]).toFixed(0) : (tot[j] / tot[0]).toFixed(1)) + '×', save = (d.est ? '~' : '') + (tot[2] / tot[1]).toFixed(1) + '×';
       el(svg, 'text', {x: L, y: 16, 'font-size': 15.5, style: 'fill:var(--ink);font-weight:700'}, 'Qwen3-' + d.m);
@@ -727,8 +729,8 @@ footer a{color:var(--muted)}
       [B1, T0].forEach(h => el(svg, 'line', {x1: L - 6, x2: L + 6, y1: h + 3, y2: h - 3, style: 'stroke:var(--ink-2)', 'stroke-width': 1.3}));
       el(svg, 'line', {x1: L, x2: R, y1: y(CAP), y2: y(CAP), style: 'stroke:var(--muted)', 'stroke-width': 1.3, 'stroke-dasharray': '4 4'});
       if (!q) el(svg, 'text', {x: L + 10, y: y(CAP) + 16, 'font-size': 12}, 'H200 · 140 GiB');
-      d.v.forEach((parts, j) => {
-        const cx = L + pw * (j + .5) / 3, x = cx - bw / 2; const a = tot[j];
+      d.v.forEach((a, j) => {
+        const cx = L + pw * (j + .5) / 3, x = cx - bw / 2;
         const box = (lo, hi, fill) => { for (const [s, e] of [[lo, Math.min(hi, 150)], [Math.max(lo, 170), hi]]) if (e - s > .02) el(svg, 'rect', {x, y: y(e), width: bw, height: y(s) - y(e), style: `fill:${fill};stroke:var(${HUE[j]})`, 'stroke-width': fill === 'url(#hatchM)' ? 0 : 1}); };
         box(0, a, `var(${HUE[j]})`);
         if (est(j)) box(0, a, 'url(#hatchM)');
@@ -737,18 +739,40 @@ footer a{color:var(--muted)}
         if (j) el(svg, 'text', {x: cx, y: top - 6, 'text-anchor': 'middle', 'font-size': 13, class: 'num', style: col + halo}, ratio(j));
         el(svg, 'text', {x: cx, y: B + 21, 'text-anchor': 'middle', 'font-size': 14, style: `fill:var(${j ? HUE[j] : '--ink-2'});font-weight:700`}, NAME[j]);
         if (j) el(svg, 'text', {x: cx, y: B + 38, 'text-anchor': 'middle', 'font-size': 12}, 'training');
-        rows.push([d, j, parts, show(j)]);
-        const hit = el(svg, 'rect', {x: L + pw * j / 3, y: T1 - 34, width: pw / 3, height: B - T1 + 74, style: 'fill:transparent'});
-        hit.addEventListener('pointerleave', () => { tip.hidden = true; });
-        hit.addEventListener('pointermove', () => {
-          const w = svg.getBoundingClientRect().width, s = w / 980;
-          tip.innerHTML = `<b>Qwen3-${d.m} · ${NAME[j]}</b>` + PART.map((n, k) => parts[k] < .05 ? '' : `<span>${n}</span><em>${parts[k].toFixed(1)}</em>`).join('') + `<span>Total (GiB)</span><em>${show(j)}</em>` + (j ? `<span>vs. inference</span><em>${ratio(j)}</em>` : '');
-          tip.hidden = false;
-          const l = (cx - bw / 2) * s - tip.offsetWidth - 10; tip.style.left = (l < 0 ? (cx + bw / 2) * s + 10 : l) + 'px'; tip.style.top = B * s - tip.offsetHeight - 6 + 'px';
-        });
       });
     });
-    document.querySelector('#seqAll tbody').innerHTML = rows.map(([d, j, parts, total]) => (j ? '' : `<tr class="grp"><td colspan="7">Qwen3-${d.m}</td></tr>`) + `<tr class="${j === 1 ? 'ours' : ''}"><td>${NAME[j]}</td>${parts.map((v, k) => `<td>${(!j && (k === 1 || k === 2)) ? '–' : v.toFixed(1)}</td>`).join('')}<td class="sep">${total}</td></tr>`).join('');
+  })();
+
+  /* ---------- which models fit on one GPU (DUET, batch 1) ---------- */
+  (function(){
+    const svg = document.getElementById('fitChart'), tip = document.getElementById('fitTip');
+    const D = [['Qwen3-8B', [16.0, 17.4, 20.2]], ['Qwen3-14B', [25.0, 26.8, 31.9]], ['Qwen3-30B-A3B', [43.6, 44.5, 47.2]], ['Qwen3-32B', [48.3, 51.1, 60.0]], ['Llama-3.3-70B', [97.8, 103.9, 118.2]]];
+    const LIM = [['RTX 4090', 22.5], ['RTX 5090', 30.5], ['RTX Pro 6000', 93.5], ['H200', 140.4]], LEN = ['4K', '8K', '16K'], HUE = ['--len-4', '--len-8', '--len-16'];
+    const L = 60, R = 836, T = 22, B = 352, bw = 46, gw = (R - L) / D.length, y = v => B - v / 150 * (B - T);
+    el(svg, 'text', {x: 14, y: (B + T) / 2, 'font-size': 13, transform: `rotate(-90 14 ${(B + T) / 2})`, 'text-anchor': 'middle'}, 'Peak memory (GiB)');
+    [0, 50, 100, 150].forEach(v => {
+      el(svg, 'line', {x1: L, x2: R, y1: y(v), y2: y(v), style: `stroke:var(${v ? '--line' : '--muted'})`});
+      el(svg, 'text', {x: L - 9, y: y(v) + 4, 'text-anchor': 'end', 'font-size': 12.5, class: 'num'}, v);
+    });
+    const bars = D.flatMap(([m, v], q) => v.map((g, k) => ({m, g, k, x: L + gw * (q + .5) + (k - 1.5) * (bw + 3) + 1.5})));
+    bars.forEach(b => el(svg, 'rect', {x: b.x, y: y(b.g), width: bw, height: B - y(b.g), style: `fill:var(${HUE[b.k]})`}));
+    LIM.forEach(([n, g]) => {
+      el(svg, 'line', {x1: L, x2: R, y1: y(g), y2: y(g), style: 'stroke:var(--cap)', 'stroke-width': 1.3, 'stroke-dasharray': '5 4'});
+      const t = el(svg, 'text', {x: R + 9, y: y(g) + 4.5, 'font-size': 13, style: 'fill:var(--ink);font-weight:600'}, n + ' ');
+      const u = document.createElementNS(NS, 'tspan'); u.textContent = g.toFixed(1); u.setAttribute('style', 'fill:var(--ink-2);font-weight:400'); t.appendChild(u);
+    });
+    bars.forEach(b => el(svg, 'text', {x: b.x + bw / 2, y: B - 9, 'text-anchor': 'middle', 'font-size': 12.5, class: 'num', style: `fill:#16151c;font-weight:600`}, b.g.toFixed(1)));
+    D.forEach(([m], q) => el(svg, 'text', {x: L + gw * (q + .5), y: B + 23, 'text-anchor': 'middle', 'font-size': 14, style: 'fill:var(--ink);font-weight:600'}, m));
+    bars.forEach(b => {
+      const hit = el(svg, 'rect', {x: b.x - 1.5, y: T, width: bw + 3, height: B - T, style: 'fill:transparent'});
+      hit.addEventListener('pointerleave', () => { tip.hidden = true; });
+      hit.addEventListener('pointermove', () => {
+        const s = svg.getBoundingClientRect().width / 980;
+        tip.innerHTML = `<b>${b.m} · ${LEN[b.k]} tokens</b><span>Peak (GiB)</span><em>${b.g.toFixed(1)}</em>` + LIM.map(([n, g]) => `<span>${n}</span><em>${b.g < g ? 'fits' : 'too large'}</em>`).join('');
+        tip.hidden = false;
+        const l = b.x * s - tip.offsetWidth - 10; tip.style.left = (l < 0 ? (b.x + bw) * s + 10 : l) + 'px'; tip.style.top = T * s + 4 + 'px';
+      });
+    });
   })();
 
   /* ---------- tables ---------- */
