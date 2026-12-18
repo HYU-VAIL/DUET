@@ -285,13 +285,10 @@ Run the tests on CPU with `pytest tests`.
 ## Citation
 
 ```bibtex
-@misc{kim2026discreteweightupdatesextreme,
-  title         = {Discrete Weight Updates for Extreme Low-Bit Training without Master Weights},
-  author        = {Seung-gyeom Kim and Sukmin Yun},
-  year          = {2026},
-  eprint        = {2612.18371},
-  archivePrefix = {arXiv},
-  primaryClass  = {cs.LG},
-  url           = {https://arxiv.org/abs/2612.18371}
+@article{kim2026discrete,
+  title={Discrete Weight Updates for Extreme Low-Bit Training without Master Weights},
+  author={Kim, Seung-gyeom and Yun, Sukmin},
+  journal={arXiv preprint arXiv:2612.18371},
+  year={2026}
 }
 ```
