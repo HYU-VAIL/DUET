@@ -92,12 +92,6 @@ def total(value):
 
 
 def check_compile(cfg):
-    """torch.compile fuses the blocks around the ternary layers, which stay eager (graph breaks).
-
-    Only the FP32 path qualifies. With compressed moments, or with accumulation replica or adama, a layer folds its
-    signal into the optimizer state during the backward pass, which the compiled graph cannot contain. ZeRO-3 gathers
-    each weight in a hook, and every hook would break the graph again.
-    """
     if cfg.code.compress or cfg.code.accumulation != 'buffer':
         raise ValueError('compile needs FP32 moments: code.compress=false code.accumulation=buffer')
     if cfg.zero == 3:
@@ -122,8 +116,11 @@ class Trainer:
         if cfg.compile:
             if any(m.experts > 1 or m.group is not None for m in self.model.modules() if isinstance(m, TernaryLinear)):
                 raise ValueError('compile: MoE models run eagerly (all-to-all and grouped experts)')
-            self.model.model.compile()      # in place, so parameter and checkpoint names stay the same
         self.layers = [m for m in self.model.modules() if isinstance(m, TernaryLinear)]
+        if cfg.compile:
+            for layer in self.layers:
+                layer.enable_packed_compile()
+            self.model.model.compile()
         inside = {id(p) for m in self.layers for p in m.parameters()}
         self.scales = [p for m in self.layers if m.mine for p in m.parameters()]
         self.others = [p for p in self.model.parameters() if id(p) not in inside]

@@ -24,8 +24,9 @@ def build(path, code_config, zero=3, train_embeddings=True, device=None, determi
 
     `zero` distributes the dense layers over the GPUs:
         0   every GPU holds everything
-        1   each layer's optimizer state is on one GPU; every GPU receives the summed signal
-        2   each layer's optimizer state is on one GPU, and only that GPU receives the summed signal
+        1   each layer's optimizer state is on one GPU; with a gradient buffer, every GPU holds the gradients of all layers
+            and the sum over the GPUs takes place once per step
+        2   each layer's optimizer state and summed gradient are on one GPU, which receives every micro-batch
         3   each layer's optimizer state and weight are on one GPU
     MoE experts are always split over the GPUs. `deterministic_moe` adds the outputs of a token's experts in a fixed
     order (see moe.py).

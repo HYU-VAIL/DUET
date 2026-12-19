@@ -98,18 +98,73 @@ def test_pretrain(folder, model):
 
 
 def test_compile(folder):
-    """Compiled blocks follow the eager run; the compressed path and ZeRO-3 refuse to compile."""
+    """Compiled models follow the eager run on one GPU and with ZeRO 0, 1 and 2, also with micro-batches and checkpointing;
+    the compressed path and ZeRO-3 refuse to compile."""
     common = dict(model=str(folder / 'llama'), data=str(folder / 'train.bin'), val_data=str(folder / 'val.bin'))
     eager, _ = run(PRETRAIN, output=str(folder / 'eager'), **common)
     compiled, _ = run({**PRETRAIN, 'compile': True}, output=str(folder / 'compiled'), **common)
     assert np.allclose(eager, compiled, atol=0.02)
     same_codes(folder / 'eager', folder / 'compiled')
-    for zero in (1, 2):
+    half, _ = run({**PRETRAIN, 'compile': True}, output=str(folder / 'compiled-half'), micro_batch=8, **common)
+    assert np.allclose(eager, half, atol=0.02)
+    for zero in (0, 1, 2):
         two, _ = run({**PRETRAIN, 'compile': True}, 2, output=str(folder / f'compiled{zero}'), zero=zero, **common)
+        assert np.allclose(eager, two, atol=0.02)
+        same_codes(folder / 'eager', folder / f'compiled{zero}')
+        two, _ = run({**PRETRAIN, 'compile': True}, 2, output=str(folder / f'compiled-small{zero}'), zero=zero,
+                     micro_batch=4, checkpointing=True, **common)
         assert np.allclose(eager, two, atol=0.02)
     for refused in ({'zero': 3}, {'code': dict(PRETRAIN['code'], compress=True, accumulation='replica', clip='layer')}):
         with pytest.raises(AssertionError, match='compile needs'):
             run({**PRETRAIN, 'compile': True, **refused}, output=str(folder / 'refused'), **common)
+
+
+HOLDS = """
+import sys
+import torch
+import torch.distributed as dist
+from duet.train import Trainer, load_config
+
+dist.init_process_group('gloo')
+trainer = Trainer(load_config([sys.argv[1]]))
+norm, zero, checked = trainer.norm, trainer.cfg.zero, []
+
+
+def check():
+    mine = [dist.get_rank() == layer.owner for layer in trainer.layers]
+    assert zero == 0 or any(mine) and not all(mine)
+    for layer, own in zip(trainer.layers, mine):
+        full = layer.in_features * layer.out_features
+        assert layer.m.numel() == layer.v.numel() == (full if zero == 0 or own else 0)              # ZeRO-1 shards these
+        assert (0 if layer.grad is None else layer.grad.numel()) == (full if zero < 2 or own else 0)    # ZeRO-2 also these
+        assert (layer.codes.numel() > 0) == (zero < 3 or own)                                       # ZeRO-3 also these
+        assert not any(t.is_floating_point() and t.numel() == full and t.dtype == torch.bfloat16
+                       for t in layer.buffers())
+    checked.append(True)
+    return norm()
+
+
+trainer.norm = check
+for step in range(2):
+    trainer.train_step(step)
+    assert all(layer.grad is None for layer in trainer.layers)
+assert len(checked) == 2
+"""
+
+
+@pytest.mark.parametrize('zero, compiled', [(0, False), (1, False), (2, False), (3, False), (0, True), (1, True), (2, True)])
+@pytest.mark.parametrize('micro_batch', [8, 4])
+def test_what_every_gpu_holds(folder, zero, compiled, micro_batch):
+    """At the end of the backward passes: ZeRO-1 shards the moments, ZeRO-2 also the gradients, ZeRO-3 also the codes."""
+    out = folder / f'holds{zero}{compiled}{micro_batch}'
+    out.mkdir()
+    (out / 'run.yaml').write_text(yaml.safe_dump({**PRETRAIN, 'zero': zero, 'compile': compiled, 'micro_batch': micro_batch,
+        'model': str(folder / 'llama'), 'data': str(folder / 'train.bin'), 'output': str(out)}))
+    (out / 'holds.py').write_text(HOLDS)
+    done = subprocess.run([sys.executable, '-m', 'torch.distributed.run', '--nproc_per_node', '2', '--standalone',
+                           str(out / 'holds.py'), str(out / 'run.yaml')], cwd=ROOT, capture_output=True, text=True,
+                          env={**os.environ, 'PYTHONPATH': str(ROOT), 'OMP_NUM_THREADS': '2'})
+    assert done.returncode == 0, done.stdout + done.stderr[-6000:]
 
 
 def test_finetune(folder):

@@ -7,6 +7,7 @@ optimizer direction asks for, and the codes with the largest scores move one lev
 """
 import itertools
 import math
+import weakref
 from dataclasses import dataclass
 
 import torch
@@ -104,27 +105,69 @@ def _weight_gradient(x, dy, out):
             torch.mm(dy.float().T, x.float(), out=out)
 
 
-class _TernaryMatmul(torch.autograd.Function):
+def _packed_forward(x, codes, scale, index, tokens=None):
+    weight = kernels.unpack(codes, scale, index, x.shape[-1], x.dtype)
+    return _matmul(x, weight.transpose(1, 2), tokens)
 
+
+def _packed_backward(layer, dy, x, codes, scale, index, tokens, need_dx):
+    dx = None
+    if need_dx:
+        dx = _matmul(dy, kernels.unpack(codes, scale, index, x.shape[-1], dy.dtype), tokens)
+    layer.absorb(x.reshape(-1, x.shape[-1]).to(dy.dtype), dy.reshape(-1, dy.shape[-1]), codes, scale, index, tokens)
+    return dx
+
+
+# Like low-bit-training-v2, hide the two decodes from AOTAutograd so it cannot retain
+# a dense weight across forward and backward. The ops call the same code as eager.
+_compiled_layers = weakref.WeakValueDictionary()
+
+
+@torch.library.custom_op('duet::packed_linear', mutates_args=())
+def _linear_op(x: torch.Tensor, codes: torch.Tensor, scale: torch.Tensor, index: torch.Tensor) -> torch.Tensor:
+    return _packed_forward(x, codes, scale, index)
+
+
+@_linear_op.register_fake
+def _(x, codes, scale, index):
+    return x.new_empty((*x.shape[:-1], scale.shape[1]))
+
+
+@torch.library.custom_op('duet::packed_backward', mutates_args=())
+def _backward_op(dy: torch.Tensor, x: torch.Tensor, codes: torch.Tensor, scale: torch.Tensor,
+                 index: torch.Tensor, key: int) -> tuple[torch.Tensor, torch.Tensor]:
+    layer = _compiled_layers[key]
+    with torch.autocast(x.device.type, enabled=False):
+        dx = _packed_backward(layer, dy, x, codes, scale, index, None, True)
+    return dx, layer.anchor.new_zeros(())
+
+
+@_backward_op.register_fake
+def _(dy, x, codes, scale, index, key):
+    return x.new_empty(x.shape), scale.new_empty(())
+
+
+# absorb accumulates the signal even when frozen embeddings have no input gradient.
+torch.fx.node.has_side_effect(torch.ops.duet.packed_backward.default)
+
+
+class _TernaryMatmul(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, x, anchor, layer, tokens):
-        index = layer.index(active(tokens))
-        codes, scale = layer.weights(tokens)
-        x = amp(x)
-        out = _matmul(x, kernels.unpack(codes, scale, index, layer.in_features, x.dtype).transpose(1, 2), tokens)
-        ctx.layer, ctx.tokens = layer, tokens
+    def forward(ctx, x, anchor, codes, scale, index, layer, tokens):
         ctx.save_for_backward(x, codes, scale, index)
-        return out
+        ctx.layer, ctx.tokens = layer, tokens
+        if isinstance(layer, int):
+            return _linear_op(x, codes, scale, index)
+        return _packed_forward(x, codes, scale, index, tokens)
 
     @staticmethod
     def backward(ctx, dy):
-        layer, tokens = ctx.layer, ctx.tokens
-        x, codes, scale, index = ctx.saved_tensors
-        dx = None
-        if ctx.needs_input_grad[0]:
-            dx = _matmul(dy, kernels.unpack(codes, scale, index, layer.in_features, dy.dtype), tokens)
-        layer.absorb(x.reshape(-1, x.shape[-1]).to(dy.dtype), dy.reshape(-1, dy.shape[-1]), codes, scale, index, tokens)
-        return dx, None, None, None
+        if isinstance(ctx.layer, int):
+            dx, anchor_grad = _backward_op(dy, *ctx.saved_tensors, ctx.layer)
+        else:
+            dx = _packed_backward(ctx.layer, dy, *ctx.saved_tensors, ctx.tokens, ctx.needs_input_grad[0])
+            anchor_grad = None
+        return dx, anchor_grad, None, None, None, None, None
 
 
 # ---- shared gradient buffer -------------------------------------------------------------------------------------------
@@ -153,6 +196,8 @@ class Pending:
                 work.wait()
             if layer.mine:
                 layer.receive(*rest)
+            elif layer.config.accumulation == 'buffer' and layer.sums_once:
+                layer.hold_gradient(rest[0], rest[-1])
 
 
 # ---- layer -----------------------------------------------------------------------------------------------------------
@@ -186,6 +231,7 @@ class TernaryLinear(nn.Module):
             raise ValueError(f'in_features must be a multiple of {GROUP}, got {in_features}')
         self.in_features, self.out_features = in_features, out_features
         self.config, self.state = config, state
+        self._compile_key = None
         self.layer_ids = list(layer_ids)                    # one per matrix, seeds its random draws
         self.owner, self.stream = owner, stream
         self.reduce_to_owner = reduce_to_owner              # False: every GPU receives the summed signal (ZeRO-1)
@@ -196,6 +242,7 @@ class TernaryLinear(nn.Module):
         self.steps = [0] * self.experts                     # updates each matrix has received
         self.decay = [(1.0, 1.0)] * self.experts            # products of the betas so far, for the bias correction
         self.grad = None
+        self.local_scale_grad = None                        # scale gradient of this GPU, with sums_once
         self.probe_scale_sq = None                          # |scale gradient|^2 from the norm-measuring pass
         self.probe_scale_grad = None                        # the scale gradient itself, summed over the GPUs
         self.generator = None                               # draws of the row budgets, reseeded per matrix
@@ -248,6 +295,13 @@ class TernaryLinear(nn.Module):
         """Every GPU holds and updates the same copy."""
         return self.owner is None and self.group is None
 
+    @property
+    def sums_once(self):
+        """ZeRO-0 and 1. With `accumulation: buffer`, every GPU then stores the gradient of the layer until the step: it adds
+        up its micro-batches, and the sum over the GPUs takes place once. With ZeRO-2 and 3, every micro-batch goes to the
+        owner, and the other GPUs store no gradient."""
+        return self.group is None and (self.owner is None or not self.reduce_to_owner)
+
     # ---- forward and backward ----
 
     def index(self, experts):
@@ -265,15 +319,30 @@ class TernaryLinear(nn.Module):
             return self.stream.fetch(self)
         return self.codes, self.positive_scales(active(tokens))
 
-    @torch.compiler.disable     # with `compile`, the blocks around this layer compile and the layer stays eager
+    def enable_packed_compile(self):
+        """Register the dense layer for the backward op before Dynamo traces the model."""
+        self._compile_key = id(self)
+        _compiled_layers[self._compile_key] = self
+        self.anchor.requires_grad_()
+
+    def _reduce(self, *tensors):
+        """Starts the sums over the GPUs, onto the owner with ZeRO-2 and 3."""
+        if not dist.is_initialized():
+            return []
+        return [dist.reduce(t, dst=self.owner, async_op=True) if self.owner is not None and self.reduce_to_owner else
+                dist.all_reduce(t, async_op=True) for t in tensors]
+
     def forward(self, x, tokens=None):
-        if not torch.is_grad_enabled():
-            codes, scale = self.weights(tokens)
-            x = amp(x)
-            weight = kernels.unpack(codes, scale, self.index(active(tokens)), self.in_features, x.dtype)
-            return _matmul(x, weight.transpose(1, 2), tokens)
-        # The anchor keeps the backward pass running when the input itself needs no gradient.
-        return _TernaryMatmul.apply(x, self.anchor.detach().requires_grad_(), self, tokens)
+        codes, scale = self.weights(tokens)
+        index = self.index(active(tokens))
+        x = amp(x)
+        # A scalar anchor keeps backward active for frozen inputs. Custom ops take
+        # a layer key because their schema cannot carry a Python module.
+        if self._compile_key is not None:
+            anchor, layer = self.anchor, self._compile_key
+        else:
+            anchor, layer = self.anchor.detach().requires_grad_(True), self
+        return _TernaryMatmul.apply(x, anchor, codes, scale, index, layer, tokens)
 
     def absorb(self, x, dy, codes, scale, index, tokens):
         """Computes the signal of this GPU and micro-batch and sends it to the GPUs that update the layer."""
@@ -287,12 +356,21 @@ class TernaryLinear(nn.Module):
             self._absorb_experts(h, codes, scale, index, active(tokens))
             return
         scale_grad, works, squares = kernels.signal_(h, codes, scale, index), [], None
+        if self.config.accumulation == 'buffer' and self.sums_once and self.state.micros > 1 and dist.is_initialized():
+            if self.state.micro < self.state.micros - 1:
+                if self.grad is None:
+                    self.grad = torch.zeros_like(h)
+                self.grad.add_(h)
+                self.local_scale_grad = scale_grad if self.local_scale_grad is None else self.local_scale_grad + scale_grad
+                return
+            if self.local_scale_grad is not None:
+                h.add_(self.grad)
+                scale_grad += self.local_scale_grad
+                self.grad, self.local_scale_grad = self.grad.zero_(), None
         if self.group is None and dist.is_initialized():
             if self.config.accumulation == 'adama':
                 squares = _squares(h)
-            for t in (h, scale_grad, *(squares or ())):
-                works.append(dist.reduce(t, dst=self.owner, async_op=True) if self.owner is not None and
-                             self.reduce_to_owner else dist.all_reduce(t, async_op=True))
+            works += self._reduce(h, scale_grad, *(squares or ()))
         Pending.job = (self, works, h, scale_grad, squares, active(tokens))
         if self.group is not None:
             Pending.finish()                                # the clip needs a collective in the same order everywhere
@@ -401,12 +479,15 @@ class TernaryLinear(nn.Module):
     def receive(self, h, scale_grad, squares, experts):
         self._add_scale_grads(scale_grad, experts)
         if self.config.accumulation == 'buffer':
-            if self.grad is None:
-                self.grad = torch.zeros(self.experts, self.out_features, self.in_features, device=h.device)
-            self.grad.index_add_(0, self.index(experts), h)
+            self.hold_gradient(h, experts)
             self.touched.update(experts)
         else:
             self._fold(h, squares, experts)
+
+    def hold_gradient(self, h, experts):
+        if self.grad is None:
+            self.grad = torch.zeros(self.experts, self.out_features, self.in_features, device=h.device)
+        self.grad.index_add_(0, self.index(experts), h)
 
     # ---- moments ----
 
@@ -425,6 +506,8 @@ class TernaryLinear(nn.Module):
             if len(experts) < self.experts:
                 h = h[self.index(experts)] if experts else self.anchor.new_empty(0, self.out_features, self.in_features)
             self._fold(h, None, experts)
+        else:
+            self.grad = None
 
     def _fold(self, h, squares, experts):
         norm_sq = torch.linalg.vector_norm(h).square()
@@ -569,13 +652,7 @@ class TernaryLinear(nn.Module):
         draw = self._draws(experts, u.device)
         budget = demand.floor()
         budget += draw < demand - budget
-        most = min(int(budget.max()), self.in_features)
-        flip = torch.zeros_like(score, dtype=torch.bool)
-        if most > 0:
-            top, position = score.topk(most, dim=2)
-            rank = torch.arange(most, device=u.device)
-            flip.scatter_(2, position, (rank < budget.unsqueeze(2)) & (top > 0))
-        kernels.flip_(self.codes, u, flip, self.m, index, self.config.binary)
+        kernels.flip_(self.codes, u, kernels.topk(score, budget), self.m, index, self.config.binary)
 
     def share(self):
         """Sends the updated weight from its owner to the other GPUs. Returns the pending transfers."""

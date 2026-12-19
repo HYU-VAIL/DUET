@@ -321,6 +321,43 @@ def flip_score(codes, u, coeff, index):
 
 
 @triton.jit
+def _topk_kernel(score, budget, flip, I, BLOCK: tl.constexpr):
+    """One program per row. The bits of nonnegative floats order like integers, so 30 counts find the budget-th largest
+    score bit by bit (scores are at most 1), without sorting."""
+    row = tl.program_id(0).to(tl.int64)
+    ix = tl.arange(0, BLOCK)
+    valid = ix < I
+    bits = tl.load(score + row * I + ix, valid, other=0.0).to(tl.int32, bitcast=True)
+    bits = tl.where((bits > 0) & (bits <= 0x3F800000), bits, 0)    # drops NaN
+    left = tl.load(budget + row).to(tl.int32)
+    last = 0
+    for j in tl.static_range(30):
+        higher = last | (1 << (29 - j))
+        last = tl.where(tl.sum((bits >= higher).to(tl.int32), axis=0) >= left, higher, last)
+    above = bits > last
+    ties = (bits == last) & (bits > 0)
+    left -= tl.sum(above.to(tl.int32), axis=0)
+    tl.store(flip + row * I + ix, above | (ties & (tl.cumsum(ties.to(tl.int32), axis=0) <= left)), valid)
+
+
+def topk(score, budget, sort=None):
+    """Marks the `budget` [n, O] largest positive scores of each row of `score` [n, O, I]. The kernel takes the first ones
+    among equals. `sort` uses torch.topk instead, the default on the CPU, where the interpreter is slow row by row."""
+    n, o, i = score.shape
+    if sort or sort is None and not score.is_cuda:
+        flip, most = torch.zeros_like(score, dtype=torch.bool), min(int(budget.max()), i)
+        if most > 0:
+            top, position = torch.nan_to_num(score, nan=0.0).topk(most, dim=2)
+            flip.scatter_(2, position, (torch.arange(most, device=score.device) < budget.unsqueeze(2)) & (top > 0))
+        return flip
+    flip = torch.empty_like(score, dtype=torch.bool)
+    block = triton.next_power_of_2(i)
+    with _device(score):
+        _topk_kernel[(n * o,)](score, budget.contiguous(), flip, i, BLOCK=block, num_warps=8 if block <= 2048 else 16)
+    return flip
+
+
+@triton.jit
 def _flip_kernel(codes, u, flip, m, index, N, NB, STEP: tl.constexpr, BLOCK: tl.constexpr):
     e = tl.program_id(1).to(tl.int64)
     src = tl.load(index + e)

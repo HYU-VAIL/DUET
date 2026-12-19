@@ -29,6 +29,77 @@ def test_pack_round_trip():
     assert torch.equal(unpack(pack(code), 7, 13), code.to(torch.int8))
 
 
+def test_topk():
+    """The kernel selects the same scores as torch.topk, also with equal scores, empty rows and NaN."""
+    for seed, change in enumerate((lambda s: s, lambda s: (3 * s).clamp(max=1), lambda s: s * (s > 0.95),
+                                   lambda s: (8 * s).floor() / 8, lambda s: s.masked_fill(s > 0.9, float('nan')))):
+        torch.manual_seed(seed)
+        score = change(torch.rand(2, 6, 384))
+        score[0, 0] = 0
+        budget = score.nansum(2).floor()
+        budget[1, :3] += 1
+        a, b = kernels.topk(score, budget, sort=False), kernels.topk(score, budget, sort=True)
+        score = torch.nan_to_num(score)
+        assert torch.equal(a.sum(2), b.sum(2))
+        assert torch.equal((a * score).sort(2).values, (b * score).sort(2).values)
+        assert not a[score == 0].any() and not b[score == 0].any()
+
+
+def test_packed_compile_matches_the_eager_layer():
+    """The compiled packed layer gives the output, gradients, signal and update of the packed forward pass."""
+    for binary in (False, True):
+        out = []
+        for compiled in (False, True):
+            config = dict(binary=binary, compress=False, accumulation='buffer', clip='global')
+            torch.manual_seed(0)
+            layer = TernaryLinear(I, O, CodeConfig(**config), StepState(), [1])
+            layer.init_random()
+            names = [name for name, _ in layer.named_parameters()], list(layer.state_dict())
+            if compiled:
+                layer.enable_packed_compile()
+                layer.compile(fullgraph=True)
+            for step in range(3):
+                for micro in range(2):
+                    x = torch.randn(5, I, generator=torch.Generator().manual_seed(10 * step + micro)).bfloat16().requires_grad_()
+                    y = layer(x)
+                    y.backward(torch.randn(5, O, generator=torch.Generator().manual_seed(99)).bfloat16())
+                    Pending.finish()
+                result = [y.detach(), x.grad, layer.grad, layer.scales[0].grad]
+                result = [t.clone() for t in result]
+                layer.scales[0].grad = None
+                layer.settle()
+                layer.update(1e-3)
+            assert names == ([name for name, _ in layer.named_parameters()], list(layer.state_dict()))
+            u = layer._adam(0)
+            assert all(t.dtype == torch.float32 for t in (layer.m, layer.v, u, result[2]))
+            out.append(result + [layer.m, layer.v, u, layer.codes])
+        for a, b in zip(*out):
+            assert torch.allclose(a.float(), b.float(), rtol=1e-4, atol=1e-5)
+
+
+def test_compiled_weight_gradient_is_fp32():
+    """No decoded weight survives forward, even when the input needs a gradient."""
+    layer = make(compress=False, accumulation='buffer', clip='global')
+    layer.enable_packed_compile()
+    layer.compile(fullgraph=True)
+    for train_input in (True, False):
+        x = torch.randn(5, I).requires_grad_(train_input)
+        dy = torch.randn(5, O).bfloat16()
+        saved = []
+        with torch.autograd.graph.saved_tensors_hooks(lambda t: saved.append(t) or t, lambda t: t):
+            with torch.autocast('cpu', torch.bfloat16):
+                y = layer(x)
+        assert any(t.data_ptr() == layer.codes.data_ptr() for t in saved)
+        assert not any(t.numel() == O * I and t.is_floating_point() for t in saved)
+        assert not any(t.numel() == O * I and t.dtype == torch.bfloat16 for t in layer.buffers())
+        y.backward(dy)
+        Pending.finish()
+        grad = dy.float().T @ x.detach().bfloat16().float()
+        assert layer.grad.dtype == torch.float32
+        torch.testing.assert_close(layer.grad[0], -grad * layer.scales[0].detach().repeat_interleave(128, 1))
+        layer.grad = None
+
+
 def test_forward_and_gradients():
     layer = make()
     w = weight_of(layer).requires_grad_()

@@ -248,7 +248,7 @@ Different reduction orders can lead to small differences in loss and discrete up
 <details>
 <summary><strong>FP32 optimizer states and <code>torch.compile</code></strong></summary>
 
-Set `code.compress=false` and `code.accumulation=buffer` to keep both moments as FP32 matrices. On dense models with ZeRO stages 0–2, `compile=true` compiles the transformer blocks while the ternary layers run eagerly. The first steps include compilation time.
+Set `code.compress=false` and `code.accumulation=buffer` to keep both moments as FP32 matrices. On dense models with ZeRO stages 0–2, `compile=true` compiles the transformer blocks with their ternary layers. Each layer keeps its packed codes and scales and decodes a temporary weight separately for forward and backward. With `zero=2`, each layer sends its gradient to its owner during backward. The first steps include compilation time.
 
 ```bash
 torchrun --nproc_per_node 4 -m duet.train configs/finetune.yaml \
